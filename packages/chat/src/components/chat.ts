@@ -37,12 +37,14 @@ import type {
   InternalComposerInteractionResult,
 } from "../controllers/composer-interaction-types.js";
 import { ConfirmationController } from "../controllers/confirmation-controller.js";
+import { OptionsController } from "../controllers/options-controller.js";
 import { SlotForwardingController } from "../controllers/slot-forwarding-controller.js";
 import {
   ChatMessageStore,
   type ChatMessageStoreChange,
 } from "../state/chat-message-store.js";
 import "./chat-confirmation.js";
+import "./chat-options.js";
 import {
   createMiddlewareChain,
   type ChatMiddleware,
@@ -72,7 +74,6 @@ export interface ChatConfirmationRequest {
   title: string;
   description?: string;
   details?: unknown;
-  requiredLabel?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: ChatConfirmationVariant;
@@ -97,6 +98,65 @@ export interface ChatConfirmationChangeDetail {
   queueLength: number;
 }
 
+/** One selectable answer offered to the user in an option form. */
+export interface ChatOptionsOption {
+  /** User-facing label. */
+  label: string;
+  /** Selected value; defaults to `label` when omitted. */
+  value?: string;
+  /** Optional help text rendered beneath the label. */
+  description?: string;
+}
+
+export interface ChatOptionsRequest {
+  id?: string;
+  title: string;
+  description?: string;
+  /** Choices the UI renders as a list. Omit to present a free-input-only form. */
+  options?: ChatOptionsOption[];
+  /** Whether more than one option may be selected. Defaults to single-select. */
+  multiSelect?: boolean;
+  /** Enable the free-text "custom answer" input. Defaults to false. */
+  allowCustomInput?: boolean;
+  /** Placeholder for the free-text input. */
+  customInputPlaceholder?: string;
+  /** Require at least one selection or custom text. Defaults to true. */
+  required?: boolean;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  payload?: unknown;
+}
+
+export type ChatOptionsResolvedRequest = ChatOptionsRequest & {
+  id: string;
+};
+export type ChatOptionsAction = "confirm" | "cancel";
+
+/** Structured value passed from `<i-chat-options>` when it is confirmed. */
+export interface ChatOptionsSettleValue {
+  /** Selected option values. */
+  selected: string[];
+  /** Free-text answer, when the user typed one. */
+  custom?: string;
+}
+
+export interface ChatOptionsResult {
+  id: string;
+  action: ChatOptionsAction;
+  confirmed: boolean;
+  /** Selected option values; empty for cancel or a custom-only answer. */
+  selected: string[];
+  /** Free-text answer, when present. */
+  custom?: string;
+  request: ChatOptionsResolvedRequest;
+}
+
+export interface ChatOptionsChangeDetail {
+  active: ChatOptionsResolvedRequest | null;
+  queue: ChatOptionsResolvedRequest[];
+  queueLength: number;
+}
+
 /** Data-only custom interaction accepted by the public composer queue API. */
 export interface ChatComposerInteractionRequest {
   id?: string;
@@ -109,7 +169,7 @@ export interface ChatComposerInteractionRequest {
 /** Normalized snapshot of an item in the shared composer interaction queue. */
 export interface ChatComposerInteractionResolvedRequest {
   id: string;
-  kind: "confirmation" | `x-${string}`;
+  kind: "confirmation" | "options" | `x-${string}`;
   payload?: unknown;
   ariaLabel?: string;
 }
@@ -186,6 +246,8 @@ export interface ChatComposerInteractionChangeDetail {
  * @fires link-click - `{ detail: ChatLinkClickDetail }` when a rendered message link is clicked; cancelable with `preventDefault()`
  * @fires confirmation-change - `{ detail: { active, queue, queueLength } }` when the active confirmation or queue changes
  * @fires confirmation-decision - `{ detail: ChatConfirmationResult }` when the user confirms or cancels the active confirmation
+ * @fires options-change - `{ detail: ChatOptionsChangeDetail }` when the active option form or queue changes
+ * @fires options-decision - `{ detail: ChatOptionsResult }` when the user confirms or cancels the active option form
  * @fires composer-interaction-change - `{ detail: ChatComposerInteractionChangeDetail }` when the shared interaction queue changes
  * @fires composer-interaction-result - `{ detail: ChatComposerInteractionResult }` whenever an interaction completes or is cancelled
  *
@@ -298,6 +360,10 @@ export class Chat<
 
   private _composerInteractionCtrl = new ComposerInteractionController(this);
   private _confirmCtrl = new ConfirmationController(
+    this,
+    this._composerInteractionCtrl,
+  );
+  private _optionsCtrl = new OptionsController(
     this,
     this._composerInteractionCtrl,
   );
@@ -762,8 +828,24 @@ export class Chat<
   }
 
   /**
+   * Request structured input — a single-select list, a multi-select list,
+   * and/or an optional free-text answer — before continuing. While active, the
+   * composer area is replaced by the built-in `<i-chat-options>` panel.
+   * Requests are shown FIFO together with confirmations and custom
+   * interactions, one at a time.
+   */
+  requestOptions(request: ChatOptionsRequest): Promise<ChatOptionsResult> {
+    return this._optionsCtrl.request(request);
+  }
+
+  clearOptions(): void {
+    this._optionsCtrl.cancelAll();
+  }
+
+  /**
    * Enqueue a host-rendered custom interaction in the shared composer FIFO.
-   * Built-in confirmations must continue to use {@link requestConfirmation}.
+   * Built-in confirmations and option forms must continue to use
+   * {@link requestConfirmation} / {@link requestOptions}.
    */
   requestComposerInteraction(
     request: ChatComposerInteractionRequest,
@@ -782,7 +864,13 @@ export class Chat<
   /** Complete the matching active custom interaction. Stale IDs return false. */
   completeComposerInteraction(id: string, value: unknown): boolean {
     const active = this._composerInteractionCtrl.active;
-    if (!active || active.kind === "confirmation") return false;
+    if (
+      !active ||
+      active.kind === "confirmation" ||
+      active.kind === "options"
+    ) {
+      return false;
+    }
     return this._composerInteractionCtrl.completeActive(id, value);
   }
 
@@ -792,7 +880,13 @@ export class Chat<
     reason: ChatComposerInteractionCancelReason = "cancelled",
   ): boolean {
     const request = this._findComposerInteraction(id);
-    if (!request || request.kind === "confirmation") return false;
+    if (
+      !request ||
+      request.kind === "confirmation" ||
+      request.kind === "options"
+    ) {
+      return false;
+    }
     return this._composerInteractionCtrl.cancel(id, reason);
   }
 
@@ -828,8 +922,12 @@ export class Chat<
       request.kind === "confirmation"
         ? (request.payload as ChatConfirmationResolvedRequest | undefined)
         : undefined;
+    const options =
+      request.kind === "options"
+        ? (request.payload as ChatOptionsResolvedRequest | undefined)
+        : undefined;
     return {
-      id: confirmation?.id ?? request.id,
+      id: confirmation?.id ?? options?.id ?? request.id,
       kind: request.kind,
       payload: request.payload,
       ariaLabel: request.ariaLabel,
@@ -861,7 +959,11 @@ export class Chat<
     reason: string,
   ): ChatComposerInteractionCancelReason {
     if (reason === "aborted" || reason === "disconnected") return reason;
-    if (reason === "cleared" || reason === "confirmation-cleared") {
+    if (
+      reason === "cleared" ||
+      reason === "confirmation-cleared" ||
+      reason === "options-cleared"
+    ) {
       return "cleared";
     }
     return "cancelled";
@@ -1053,6 +1155,30 @@ export class Chat<
     this._confirmCtrl.settle(e.detail.action);
   }
 
+  private _handleOptionsSettle(
+    e: CustomEvent<{
+      action: "confirm" | "cancel";
+      selected?: unknown;
+      custom?: unknown;
+    }>,
+  ): void {
+    e.stopPropagation();
+    if (e.detail.action === "cancel") {
+      this._optionsCtrl.settle("cancel");
+      return;
+    }
+    this._optionsCtrl.settle("confirm", {
+      selected: Array.isArray(e.detail.selected)
+        ? e.detail.selected.filter(
+            (item): item is string => typeof item === "string",
+          )
+        : [],
+      ...(typeof e.detail.custom === "string" && e.detail.custom !== ""
+        ? { custom: e.detail.custom }
+        : {}),
+    });
+  }
+
   private _handleComposerInteractionComplete(
     event: CustomEvent<{ id?: unknown; value?: unknown }>,
   ): void {
@@ -1063,6 +1189,7 @@ export class Chat<
     if (
       !active ||
       active.kind === "confirmation" ||
+      active.kind === "options" ||
       typeof id !== "string" ||
       id !== active.id
     ) {
@@ -1081,6 +1208,7 @@ export class Chat<
     if (
       !active ||
       active.kind === "confirmation" ||
+      active.kind === "options" ||
       typeof id !== "string" ||
       id !== active.id
     ) {
@@ -1095,7 +1223,13 @@ export class Chat<
 
   private _handleComposerInteractionFallbackCancel(): void {
     const active = this._composerInteractionCtrl.active;
-    if (!active || active.kind === "confirmation") return;
+    if (
+      !active ||
+      active.kind === "confirmation" ||
+      active.kind === "options"
+    ) {
+      return;
+    }
     this.cancelComposerInteraction(active.id);
   }
 
@@ -1127,6 +1261,7 @@ export class Chat<
     if (
       !active ||
       active.kind === "confirmation" ||
+      active.kind === "options" ||
       this._hasAssignedComposerInteractionRenderer() ||
       this._warnedMissingRendererRequest === active
     ) {
@@ -1317,7 +1452,9 @@ export class Chat<
     const activeInteraction = this._composerInteractionCtrl.active;
     const hasActiveInteraction = activeInteraction !== null;
     const hasCustomInteraction =
-      activeInteraction !== null && activeInteraction.kind !== "confirmation";
+      activeInteraction !== null &&
+      activeInteraction.kind !== "confirmation" &&
+      activeInteraction.kind !== "options";
     const hasCustomInteractionRenderer =
       hasCustomInteraction && this._hasAssignedComposerInteractionRenderer();
     const fallbackLabels =
@@ -1325,6 +1462,7 @@ export class Chat<
         ? this._composerInteractionFallbackLabels()
         : null;
     const confirmation = this._confirmCtrl.activeRequest;
+    const options = this._optionsCtrl.activeRequest;
 
     return html`
       <div class="chat-body">
@@ -1394,35 +1532,41 @@ export class Chat<
                   .labels=${resolveLabels({ locale: this.config.locale, labels: this.config.labels }).confirmation}
                   @confirmation-settle=${this._handleConfirmationSettle}
                 ></i-chat-confirmation>`
-              : hasCustomInteraction
-                ? html`<slot
-                      name="composer-interaction"
-                      @slotchange=${this._handleComposerInteractionSlotChange}
-                      @composer-interaction-complete=${this._handleComposerInteractionComplete}
-                      @composer-interaction-cancel=${this._handleComposerInteractionCancel}
-                    ></slot>
-                    ${
-                      fallbackLabels
-                        ? html`<div
-                            class="chat-composer-interaction__fallback"
-                            role="alert"
-                          >
-                            <span
-                              class="chat-composer-interaction__fallback-message"
+              : options
+                ? html`<i-chat-options
+                    .request=${options}
+                    .labels=${resolveLabels({ locale: this.config.locale, labels: this.config.labels }).options}
+                    @options-settle=${this._handleOptionsSettle}
+                  ></i-chat-options>`
+                : hasCustomInteraction
+                  ? html`<slot
+                        name="composer-interaction"
+                        @slotchange=${this._handleComposerInteractionSlotChange}
+                        @composer-interaction-complete=${this._handleComposerInteractionComplete}
+                        @composer-interaction-cancel=${this._handleComposerInteractionCancel}
+                      ></slot>
+                      ${
+                        fallbackLabels
+                          ? html`<div
+                              class="chat-composer-interaction__fallback"
+                              role="alert"
                             >
-                              ${fallbackLabels.message}
-                            </span>
-                            <button
-                              type="button"
-                              class="chat-composer-interaction__fallback-cancel"
-                              @click=${this._handleComposerInteractionFallbackCancel}
-                            >
-                              ${fallbackLabels.cancel}
-                            </button>
-                          </div>`
-                        : nothing
-                    }`
-                : nothing
+                              <span
+                                class="chat-composer-interaction__fallback-message"
+                              >
+                                ${fallbackLabels.message}
+                              </span>
+                              <button
+                                type="button"
+                                class="chat-composer-interaction__fallback-cancel"
+                                @click=${this._handleComposerInteractionFallbackCancel}
+                              >
+                                ${fallbackLabels.cancel}
+                              </button>
+                            </div>`
+                          : nothing
+                      }`
+                  : nothing
           }
         </div>
       </div>

@@ -41,6 +41,11 @@ export default defineConfig({
           page: () => import("./src/pages/builtin/ConfirmationPage.vue"),
         },
         {
+          label: "Options",
+          icon: "list-checks",
+          page: () => import("./src/pages/builtin/OptionsPage.vue"),
+        },
+        {
           label: "Composer interaction",
           icon: "panel-top",
           page: () => import("./src/pages/builtin/ComposerInteractionPage.vue"),

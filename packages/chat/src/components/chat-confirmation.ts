@@ -132,11 +132,6 @@ export class ChatConfirmation extends LitElement {
     const request = this.request;
     const labels = this.labels;
     const variant = request.variant ?? "default";
-    const requiredLabel = (
-      request.requiredLabel ??
-      labels?.required ??
-      ""
-    ).trim();
 
     return html`
       <section
@@ -147,13 +142,6 @@ export class ChatConfirmation extends LitElement {
         @keydown=${this._handleKeydown}
       >
         <div class="chat-confirmation__body">
-          ${
-            requiredLabel
-              ? html`<div class="chat-confirmation__eyebrow">
-                  ${requiredLabel}
-                </div>`
-              : nothing
-          }
           <div class="chat-confirmation__title">${request.title}</div>
           ${
             request.description

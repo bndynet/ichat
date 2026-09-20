@@ -12,6 +12,13 @@ export type {
   ChatConfirmationResult,
   ChatConfirmationVariant,
   ChatMessageMode,
+  ChatOptionsAction,
+  ChatOptionsChangeDetail,
+  ChatOptionsOption,
+  ChatOptionsRequest,
+  ChatOptionsResolvedRequest,
+  ChatOptionsResult,
+  ChatOptionsSettleValue,
 } from "./components/chat.js";
 export { ChatRunController } from "./controllers/chat-run-controller.js";
 export type {
@@ -107,6 +114,7 @@ export type {
   TodoLabels,
   MessagesLabels,
   ConfirmationLabels,
+  OptionsLabels,
   DeepPartial,
   PluralForms,
   ChatLinkClickDetail,

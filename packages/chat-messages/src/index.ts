@@ -218,6 +218,7 @@ export type {
   TodoLabels,
   MessagesLabels,
   ConfirmationLabels,
+  OptionsLabels,
   DeepPartial,
 } from "./i18n.js";
 export { resolveLabels, CHAT_LABELS_EN, CHAT_LABELS_ZH_CN } from "./i18n.js";

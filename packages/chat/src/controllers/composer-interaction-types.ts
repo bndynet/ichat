@@ -1,5 +1,6 @@
 /** Internal interaction kinds supported by the shared composer queue. */
-export type InternalComposerInteractionKind = "confirmation" | `x-${string}`;
+export type InternalComposerInteractionKind =
+  "confirmation" | "options" | `x-${string}`;
 
 /**
  * Data-only request stored by the internal composer interaction controller.

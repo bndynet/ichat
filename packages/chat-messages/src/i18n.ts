@@ -96,14 +96,24 @@ export interface MessagesLabels {
 
 /** Strings for composer-level confirmations (`<i-chat>`). */
 export interface ConfirmationLabels {
-  /** Short label shown above the confirmation title. */
-  required: string;
   /** Default confirm button text. */
   confirm: string;
   /** Default cancel button text. */
   cancel: string;
   /** Summary label for structured details. */
   details: string;
+}
+
+/** Strings for composer-level option forms (`<i-chat-options>`). */
+export interface OptionsLabels {
+  /** Default confirm/submit button text. */
+  confirm: string;
+  /** Default cancel button text. */
+  cancel: string;
+  /** Placeholder for the optional free-text "custom answer" input. */
+  customInput: string;
+  /** Hint shown when a required option form has no selection and no custom text. */
+  requiredHint: string;
 }
 
 /**
@@ -119,6 +129,7 @@ export interface ChatLabels {
   todo: TodoLabels;
   messages: MessagesLabels;
   confirmation: ConfirmationLabels;
+  options: OptionsLabels;
   dateSeparator: DateSeparatorLabels;
 }
 
@@ -181,10 +192,15 @@ export const CHAT_LABELS_EN: ChatLabels = {
     generating: "Generating response…",
   },
   confirmation: {
-    required: "Confirmation required",
     confirm: "Confirm",
     cancel: "Cancel",
     details: "Details",
+  },
+  options: {
+    confirm: "Confirm",
+    cancel: "Cancel",
+    customInput: "Type your own answer…",
+    requiredHint: "Select an option or type an answer.",
   },
   dateSeparator: DATE_SEPARATOR_LABELS_EN,
 };
@@ -241,10 +257,15 @@ export const CHAT_LABELS_ZH_CN: ChatLabels = {
     generating: "正在生成回复…",
   },
   confirmation: {
-    required: "需要确认",
     confirm: "确认",
     cancel: "取消",
     details: "详情",
+  },
+  options: {
+    confirm: "确认",
+    cancel: "取消",
+    customInput: "输入你的答案…",
+    requiredHint: "请选择一个选项或输入答案。",
   },
   dateSeparator: DATE_SEPARATOR_LABELS_ZH_CN,
 };
@@ -291,6 +312,7 @@ export function resolveLabels(options: {
     todo: mergeSection(base.todo, o?.todo),
     messages: mergeSection(base.messages, o?.messages),
     confirmation: mergeSection(base.confirmation, o?.confirmation),
+    options: mergeSection(base.options, o?.options),
     dateSeparator: mergeSection(base.dateSeparator, dateSeparatorOverride),
   };
 }
