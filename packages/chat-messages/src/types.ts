@@ -402,6 +402,15 @@ export interface ChatMessage {
    * prefer the role-specific avatar slots.
    */
   avatar?: string;
+  /**
+   * Whether `text` parts render inside a styled bubble (default `true`).
+   *
+   * Set to `false` for borderless content — the markdown body keeps its layout
+   * and spacing but loses the background, padding, rounded corners, and shadow.
+   * Useful for full-width assistant answers, inline notes, or hosts that already
+   * provide their own surface. Error bubbles and other part types are unaffected.
+   */
+  bubble?: boolean;
   /** When set, the message is rendered as an error with this text as the description. */
   error?: string;
   /** Set to true when the stream was aborted before completion. */

@@ -156,7 +156,11 @@
   }
 }
 
-.bubble-wrapper {
+// Column that holds everything beside the avatar: error/pending indicators,
+// the part host (bubbles or borderless content), footer, and reply blocks.
+// Named for the message row rather than the bubble so `bubble: false` does not
+// leave a misleading wrapper name behind.
+.message-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -298,6 +302,37 @@ i-chat-text-part {
 
 // Error, footer, timestamp, replies, pending, keyframes
 @include meta.styles;
+
+// Borderless text content (`message.bubble === false`): keep the layout and
+// spacing, drop the bubble chrome. Only `text` parts are affected — the error
+// bubble and the other part renderers keep their own surfaces.
+.message--no-bubble i-chat-text-part {
+  .bubble {
+    // Self bubbles normally invert their text for a colored background;
+    // restore the regular foreground and derived link / inline-code colors
+    // once the background is gone. Scoped to the bubble (not the message) so
+    // the overrides do not leak into reply blocks through inheritance.
+    --chat-self-text: var(--chat-text, #{$color-text});
+    --chat-self-code-inline-bg: var(
+      --chat-code-inline-bg,
+      #{$color-code-inline-bg}
+    );
+
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--chat-text, #{$color-text});
+  }
+
+  .content a {
+    color: var(--chat-primary, #{$color-primary});
+  }
+
+  .typing-cursor::after {
+    color: var(--chat-primary, #{$color-primary});
+  }
+}
 
 // Details / collapsible styles are injected via the shared chatDetailsStyles
 // CSSResult imported in chat-message.ts — no duplicate CSS here.

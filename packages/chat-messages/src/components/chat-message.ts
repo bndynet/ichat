@@ -648,13 +648,13 @@ export class ChatMessageElement extends LitElement {
     return html`
       <div
         class="message message--${role} ${this.message.parentId ? "message--reply" : ""} ${
-          error ? "message--error" : ""
-        }"
+          this.message.bubble === false ? "message--no-bubble" : ""
+        } ${error ? "message--error" : ""}"
         role=${role === "assistant" ? "article" : nothing}
         @click=${this._handleLinkClick}
       >
         ${this._renderAvatar(resolvedAvatar, role)}
-        <div class="bubble-wrapper">
+        <div class="message-main">
           ${
             error
               ? html`<div class="bubble bubble--error">

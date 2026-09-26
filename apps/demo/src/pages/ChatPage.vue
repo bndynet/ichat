@@ -22,6 +22,10 @@ const replyDialogVisible = ref(false);
 const replyContent = ref("");
 const replyTargetMessage = ref(null);
 
+/** Id of the featured row that demos `ChatMessage.bubble`. */
+const BUBBLE_DEMO_ID = "bubble-demo";
+const bubbleDemoOn = ref(false);
+
 /**
  * Language switcher demo. `en` / `zh-CN` use built-in dictionaries; `ar` (Arabic)
  * shows full RTL layout + an `Intl.PluralRules`-aware `daysAgo` via `makeDaysAgo`.
@@ -234,6 +238,21 @@ onMounted(async () => {
       timestamp: Date.now(),
     });
 
+    chat.addMessage({
+      id: BUBBLE_DEMO_ID,
+      role: "assistant",
+      bubble: bubbleDemoOn.value,
+      parts: [
+        textPart(
+          "**`bubble: false` demo** — this assistant row renders its markdown directly on the page surface: no background, padding, rounded corners, or shadow. Use **Bubble** in the toolbar to toggle this row (other rows keep their bubbles).\n\n" +
+            "- Spacing, typography, and streaming stay intact\n" +
+            "- The avatar, timestamp, and message actions do not move\n" +
+            "- Reasoning, tool-call, todo, file, and source parts keep their own surfaces",
+        ),
+      ],
+      timestamp: Date.now(),
+    });
+
     reply(chatRef, "all");
     loading.value = false;
   }, 3000);
@@ -254,6 +273,15 @@ function handleSend(e) {
 function handleCancel() {
   const hint = "*— Response stopped —*";
   if (!cancelPendingStreamPlayback(hint)) chatRef.value.cancel(hint);
+}
+
+/** Toggle `ChatMessage.bubble` on the featured demo row and bring it into view. */
+function applyBubbleDemo(value) {
+  const chat = chatRef.value;
+  if (!chat) return;
+  if (!chat.messages.some((message) => message.id === BUBBLE_DEMO_ID)) return;
+  chat.updateMessage(BUBBLE_DEMO_ID, { bubble: value });
+  chat.scrollToMessage(BUBBLE_DEMO_ID);
 }
 
 function openReplyDialog(message) {
@@ -377,6 +405,20 @@ function handleLinkClick(e) {
         </el-radio-button>
       </el-radio-group>
     </div>
+    <div
+      class="demo-chat-bar__bubble"
+      title="Toggle ChatMessage.bubble on the featured demo message"
+    >
+      <span class="demo-chat-bar__label">Bubble</span>
+      <el-radio-group
+        v-model="bubbleDemoOn"
+        size="small"
+        @change="applyBubbleDemo"
+      >
+        <el-radio-button :value="true">On</el-radio-button>
+        <el-radio-button :value="false">Off</el-radio-button>
+      </el-radio-group>
+    </div>
     <ChatToolbar :chat-ref="chatRef" />
   </div>
   <i-chat
@@ -446,7 +488,8 @@ function handleLinkClick(e) {
 }
 
 .demo-chat-bar__locale,
-.demo-chat-bar__pending {
+.demo-chat-bar__pending,
+.demo-chat-bar__bubble {
   display: flex;
   align-items: center;
   gap: 10px;

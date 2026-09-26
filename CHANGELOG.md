@@ -5,6 +5,15 @@ All notable changes to this project are documented here. This project follows
 
 ## Unreleased
 
+### Added
+
+- `ChatMessage.bubble?: boolean` — set `false` to render a message's `text`
+  parts without the bubble chrome (background, padding, rounded corners,
+  shadow). Layout, spacing, streaming, and all non-text parts are unchanged;
+  error bubbles keep their styling. Useful for full-width answers, inline
+  notes, or hosts that already provide a content surface. The demo Chat page
+  adds a **Bubble** toggle for a featured row.
+
 ### Changed
 
 - `@bndynet/ichat-renderer-mermaid` now depends on Mermaid 12 (`^12.3.0`) and
