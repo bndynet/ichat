@@ -533,12 +533,19 @@ export function handleDemoMessageAction(e) {
   else if (action === "like") console.info("[chat-demo] like", message.id);
 }
 
-export function reply(chatRef, question) {
+/**
+ * Add the user message and start the demo reply.
+ *
+ * @param {object} [options]
+ * @param {Array<object>} [options.parts] - Override the self-message parts
+ *   (for example, text plus `file` parts). Defaults to a single text part.
+ */
+export function reply(chatRef, question, options = {}) {
   const chat = chatRef.value;
   chat.addMessage({
     id: nextId(),
     role: "self",
-    parts: [textPart(question)],
+    parts: options.parts ?? [textPart(question)],
     timestamp: Date.now(),
   });
 
