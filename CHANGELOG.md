@@ -25,6 +25,14 @@ All notable changes to this project are documented here. This project follows
   ES2024-capable browser (Safari 17.4+); when it cannot load, diagrams fall
   back to their source code block.
 
+### Fixed
+
+- `<i-chat-input>` no longer renders the voice button on insecure origins
+  (plain HTTP). The Web Speech API requires a secure context, so
+  `ChatInput.isVoiceInputSupported()` now returns `false` when
+  `window.isSecureContext === false`. Previously the constructor was exposed
+  but `start()` failed with `not-allowed`.
+
 ## 3.4.0
 
 ### Added

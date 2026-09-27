@@ -65,8 +65,9 @@ interface SpeechRecognition extends EventTarget {
  * - Auto-resizing textarea
  * - Enter to send, Shift+Enter for newline
  * - Voice input (Web Speech API) to the left of send when not streaming, if
- *   `showVoiceInput` is true and the browser supports speech recognition
- *   (while listening, the textarea is read-only for the user and a clear overlay shows status)
+ *   `showVoiceInput` is true and the browser supports speech recognition in a
+ *   secure context (while listening, the textarea is read-only for the user
+ *   and a clear overlay shows status)
  * - Send / Cancel buttons depending on streaming state
  * - Busy state locks the composer while the host preprocesses or streams a request
  * - Fires `send` and `cancel` custom events
@@ -184,6 +185,7 @@ export class ChatInput extends LitElement {
   }
 
   private static _speechRecognitionCtor(): SpeechRecognitionCtor | null {
+    if (typeof window === "undefined") return null;
     const w = window as Window & {
       SpeechRecognition?: SpeechRecognitionCtor;
       webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -191,8 +193,15 @@ export class ChatInput extends LitElement {
     return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
   }
 
-  /** Whether the host browser exposes speech recognition (no button is rendered when false). */
+  /**
+   * Whether the host browser can actually use speech recognition (no button
+   * is rendered when false). The Web Speech API requires a secure context:
+   * on plain-HTTP origins the constructor may exist, but `start()` fails with
+   * `not-allowed`, so an insecure origin counts as unsupported.
+   */
   static isVoiceInputSupported(): boolean {
+    if (typeof window === "undefined") return false;
+    if (window.isSecureContext === false) return false;
     return ChatInput._speechRecognitionCtor() !== null;
   }
 

@@ -280,6 +280,67 @@ assert.doesNotThrow(() => new Ctor(), "constructor should not throw");
   );
 }
 
+// Speech recognition requires a secure context: an insecure origin may expose
+// the constructor, but `start()` fails with `not-allowed`, so no button should
+// be rendered there.
+{
+  const g = globalThis as unknown as Record<string, unknown>;
+  const keys = [
+    "SpeechRecognition",
+    "webkitSpeechRecognition",
+    "isSecureContext",
+  ] as const;
+  const saved = new Map(
+    keys.map((key) => [key, Object.getOwnPropertyDescriptor(g, key)]),
+  );
+  const define = (key: string, value: unknown) => {
+    Object.defineProperty(g, key, {
+      value,
+      configurable: true,
+      writable: true,
+    });
+  };
+
+  try {
+    define("SpeechRecognition", class {});
+    define("webkitSpeechRecognition", undefined);
+
+    define("isSecureContext", false);
+    assert.equal(
+      ChatInput.isVoiceInputSupported(),
+      false,
+      "insecure origins should not report voice support",
+    );
+
+    define("isSecureContext", true);
+    assert.equal(
+      ChatInput.isVoiceInputSupported(),
+      true,
+      "secure origins with a constructor should report voice support",
+    );
+
+    Reflect.deleteProperty(g, "isSecureContext");
+    assert.equal(
+      ChatInput.isVoiceInputSupported(),
+      true,
+      "a missing isSecureContext keeps the previous behavior",
+    );
+
+    define("SpeechRecognition", undefined);
+    assert.equal(
+      ChatInput.isVoiceInputSupported(),
+      false,
+      "a missing constructor should report no voice support",
+    );
+  } finally {
+    for (const key of keys) {
+      const descriptor = saved.get(key);
+      if (descriptor) Object.defineProperty(g, key, descriptor);
+      else Reflect.deleteProperty(g, key);
+    }
+  }
+}
+
 // ── Public method existence ────────────────────────────────────────────
 
 {
