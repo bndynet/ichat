@@ -1,11 +1,35 @@
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { customElement, property, query, state } from "lit/decorators.js";
+import { keyed } from "lit/directives/keyed.js";
+import { repeat } from "lit/directives/repeat.js";
+import {
+  getClipboardFiles,
+  validateAttachments,
+  type AttachmentRejection,
+  type ChatAttachmentOptions,
+  type ChatSendDetail,
+} from "../attachments.js";
 import { setVersionAttribute } from "../version.js";
 import { resolveComposerLabels, type ComposerLabels } from "../i18n.js";
 import { chatInputIcons } from "../icons.js";
 import styles from "../styles/chat-input.scss";
 
 type SpeechRecognitionCtor = new () => SpeechRecognition;
+
+interface PendingAttachment {
+  file: File;
+  previewUrl?: string;
+}
+
+function formatAttachmentLabel(
+  template: string,
+  name: string,
+  limit = "",
+): string {
+  return template.replace(/\{(name|limit)\}/g, (_, field) =>
+    field === "name" ? name : limit,
+  );
+}
 
 /** Errors after which dictation cannot continue until the user retries (Chrome `network` = no reach to speech backend). */
 const VOICE_FATAL_ERROR_CODES = new Set([
@@ -69,12 +93,13 @@ interface SpeechRecognition extends EventTarget {
  *   secure context (while listening, the textarea is read-only for the user
  *   and a clear overlay shows status)
  * - Send / Cancel buttons depending on streaming state
+ * - Optional local attachment picker, paste, and previews
  * - Busy state locks the composer while the host preprocesses or streams a request
  * - Fires `send` and `cancel` custom events
  *
  * Slot `actions` — bottom-left toolbar (attach / model / tools, etc.).
  *
- * @fires send - `{ detail: { content: string } }` when the user submits a message
+ * @fires send - `ChatSendDetail` when the user submits a message
  * @fires cancel - Fired when the user clicks the cancel button during streaming
  * @fires voice-input - `{ detail: { kind, … } }` — diagnostics for speech recognition (see `voiceDiagnostics`)
  */
@@ -109,6 +134,36 @@ export class ChatInput extends LitElement {
   /** Disable the input (greyed-out, non-interactive). */
   @property({ type: Boolean, reflect: true }) disabled = false;
 
+  private _conversationId = "";
+
+  /** Identify the conversation that owns the current draft. */
+  @property({ attribute: "conversation-id" })
+  get conversationId(): string {
+    return this._conversationId;
+  }
+
+  set conversationId(value: string) {
+    const id = value ?? "";
+    if (id === this._conversationId) return;
+    this._conversationId = id;
+    this.resetAttachments();
+    this.setValue("");
+    this._stopVoiceRecognition(true);
+  }
+
+  /** Enable the built-in local attachment picker and paste handling. */
+  @property({ type: Boolean, attribute: "enable-attachments" })
+  enableAttachments = false;
+
+  /** File selection restrictions. Omitted options impose no limit. */
+  @property({ attribute: false }) attachmentOptions?: ChatAttachmentOptions;
+
+  /** @internal Used by the chat shell to commit the draft after middleware. */
+  submitWithAttachments?: (
+    detail: ChatSendDetail,
+    commit: () => boolean,
+  ) => Promise<void>;
+
   /** BCP 47 language tag for speech recognition (e.g. `zh-CN`, `en-US`). Defaults to `navigator.language`. */
   @property({ attribute: "voice-lang" }) voiceLang = "";
 
@@ -134,8 +189,16 @@ export class ChatInput extends LitElement {
 
   @state() private _value = "";
   @state() private _listening = false;
+  @state() private _attachments: PendingAttachment[] = [];
+  @state() private _attachmentRejections: AttachmentRejection[] = [];
+  @state() private _attachmentSendFailed = false;
+  @state() private _attachmentSubmission?: PendingAttachment[];
+  @state() private _filePickerRevision = 0;
   @query(".chat-input-textarea") private _textarea!: HTMLTextAreaElement;
+  @query(".chat-input-file-picker") private _filePicker?: HTMLInputElement;
+  @query(".chat-input-attach") private _attachButton?: HTMLButtonElement;
 
+  private _draftRevision = 0;
   private _recognition: SpeechRecognition | null = null;
   /** Text before the current browser recognition segment; refreshed on each `onend` when dictation stays on. */
   private _voiceSnapshot = "";
@@ -145,7 +208,7 @@ export class ChatInput extends LitElement {
    * overrides, then the explicit `placeholder` / `voiceListeningLabel`
    * attributes (kept for backward compatibility) win when non-empty.
    */
-  private get _labels(): ComposerLabels {
+  private get _labels(): Required<ComposerLabels> {
     const resolved = resolveComposerLabels({
       locale: this.locale,
       labels: this.labels,
@@ -168,6 +231,9 @@ export class ChatInput extends LitElement {
 
   override updated(changed: PropertyValues): void {
     super.updated(changed);
+    if (changed.has("enableAttachments") && !this.enableAttachments) {
+      this._clearAttachments();
+    }
     if (
       this._listening &&
       (this.disabled || this.busy || this.streaming) &&
@@ -181,6 +247,7 @@ export class ChatInput extends LitElement {
 
   override disconnectedCallback(): void {
     this._stopVoiceRecognition(true);
+    this.resetAttachments();
     super.disconnectedCallback();
   }
 
@@ -256,9 +323,7 @@ export class ChatInput extends LitElement {
         line += ev.results[i][0]?.transcript ?? "";
       }
       const merged = this._voiceSnapshot + line;
-      this._value = merged;
-      if (this._textarea) this._textarea.value = merged;
-      this._autoResize();
+      this.setValue(merged);
       this.requestUpdate();
       if (this.voiceDiagnostics) {
         this._voiceEmit("result", {
@@ -321,7 +386,7 @@ export class ChatInput extends LitElement {
   }
 
   private _toggleVoice(): void {
-    if (this.disabled || this.busy || this.streaming) return;
+    if (this._composerLocked) return;
     if (this._listening) {
       this._stopVoiceRecognition(false);
       return;
@@ -361,11 +426,19 @@ export class ChatInput extends LitElement {
 
   /** Programmatically set the textarea value. */
   setValue(value: string): void {
+    this._draftRevision++;
     this._value = value;
     if (this._textarea) {
       this._textarea.value = value;
       this._autoResize();
     }
+  }
+
+  /** @internal Drops the pending attachment draft when the owning chat clears. */
+  resetAttachments(): void {
+    this._filePickerRevision++;
+    this._attachmentSubmission = undefined;
+    this._clearAttachments();
   }
 
   /** Focus the textarea. */
@@ -396,6 +469,7 @@ export class ChatInput extends LitElement {
   }
 
   private _handleInput(e: Event): void {
+    this._draftRevision++;
     this._value = (e.target as HTMLTextAreaElement).value;
     this._autoResize();
   }
@@ -408,29 +482,179 @@ export class ChatInput extends LitElement {
     }
   }
 
-  private _submit(): void {
-    const content = this._value.trim();
-    if (
-      !content ||
+  private get _composerLocked(): boolean {
+    return (
       this.busy ||
       this.streaming ||
       this.disabled ||
-      this._listening
+      this._attachmentSubmission !== undefined
+    );
+  }
+
+  private get _canAddAttachments(): boolean {
+    return this.enableAttachments && !this._composerLocked && !this._listening;
+  }
+
+  private get _canSend(): boolean {
+    return (
+      !this._composerLocked &&
+      !this._listening &&
+      (this._value.trim().length > 0 ||
+        (this.enableAttachments && this._attachments.length > 0))
+    );
+  }
+
+  private _openFilePicker(): void {
+    if (this._canAddAttachments) this._filePicker?.click();
+  }
+
+  private _handleFilesPicked(event: Event, revision: number): void {
+    const picker = event.currentTarget as HTMLInputElement;
+    const files = Array.from(picker.files ?? []);
+    picker.value = "";
+    if (revision !== this._filePickerRevision) return;
+    this._addAttachments(files);
+  }
+
+  private _handlePaste(event: ClipboardEvent): void {
+    if (
+      !this._canAddAttachments ||
+      event.defaultPrevented ||
+      !event.clipboardData
     )
       return;
+    const files = getClipboardFiles(event.clipboardData);
+    if (files.length === 0) return;
+    if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+    this._addAttachments(files);
+  }
 
+  private _addAttachments(files: File[]): void {
+    if (!this._canAddAttachments || files.length === 0) return;
+    const { accepted, rejected } = validateAttachments(
+      files,
+      this.attachmentOptions,
+      this._attachments.length,
+    );
+    this._attachmentRejections = rejected;
+    this._attachmentSendFailed = false;
+    if (accepted.length === 0) return;
+    const attachments = accepted.map((file): PendingAttachment => {
+      if (file.type.startsWith("image/")) {
+        try {
+          return { file, previewUrl: URL.createObjectURL(file) };
+        } catch {
+          // The filename remains visible when a preview URL is unavailable.
+        }
+      }
+      return { file };
+    });
+    this._attachments = [...this._attachments, ...attachments];
+  }
+
+  private _releasePreview(attachment: PendingAttachment): void {
+    if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    delete attachment.previewUrl;
+  }
+
+  private _handlePreviewError(attachment: PendingAttachment): void {
+    this._releasePreview(attachment);
+    this.requestUpdate();
+  }
+
+  private _clearAttachments(): void {
+    for (const attachment of this._attachments)
+      this._releasePreview(attachment);
+    if (this._attachments.length > 0) this._attachments = [];
+    if (this._attachmentRejections.length > 0) this._attachmentRejections = [];
+    if (this._attachmentSendFailed) this._attachmentSendFailed = false;
+  }
+
+  private _removeAttachment(attachment: PendingAttachment): void {
+    if (!this._canAddAttachments) return;
+    const index = this._attachments.indexOf(attachment);
+    if (index === -1) return;
+    const buttons = this.renderRoot.querySelectorAll<HTMLButtonElement>(
+      ".chat-input-attachment-remove",
+    );
+    if (this.shadowRoot?.activeElement === buttons[index]) {
+      (buttons[index + 1] ?? buttons[index - 1] ?? this._attachButton)?.focus();
+    }
+    this._releasePreview(attachment);
+    this._attachments = this._attachments.filter((item) => item !== attachment);
+    this._attachmentRejections = [];
+    this._attachmentSendFailed = false;
+  }
+
+  private _attachmentsPassValidation(files: readonly File[]): boolean {
+    this._attachmentRejections = validateAttachments(
+      files,
+      this.attachmentOptions,
+    ).rejected;
+    return this._attachmentRejections.length === 0;
+  }
+
+  private _submit(): void {
+    if (!this._canSend) return;
+    const content = this._value.trim();
+    const attachments = this._attachments;
+    const files = this.enableAttachments
+      ? attachments.map(({ file }) => file)
+      : [];
+    const detail = files.length > 0 ? { content, files } : { content };
+    if (files.length > 0) {
+      this._attachmentSendFailed = false;
+      if (!this._attachmentsPassValidation(files)) return;
+      if (this.submitWithAttachments) {
+        void this._submitAttachmentDraft(
+          this.submitWithAttachments,
+          detail,
+          attachments,
+        );
+        return;
+      }
+    }
+
+    const revision = this._draftRevision;
     this.dispatchEvent(
-      new CustomEvent("send", {
-        detail: { content },
+      new CustomEvent<ChatSendDetail>("send", {
+        detail,
         bubbles: true,
         composed: true,
       }),
     );
 
-    this._value = "";
-    if (this._textarea) {
-      this._textarea.value = "";
-      this._autoResize();
+    if (revision === this._draftRevision) this.setValue("");
+    if (this._attachments === attachments) this._clearAttachments();
+  }
+
+  private async _submitAttachmentDraft(
+    submit: NonNullable<ChatInput["submitWithAttachments"]>,
+    detail: ChatSendDetail,
+    attachments: PendingAttachment[],
+  ): Promise<void> {
+    const revision = this._draftRevision;
+    const isCurrent = () =>
+      this.isConnected &&
+      this.enableAttachments &&
+      this._attachments === attachments;
+    this._attachmentSubmission = attachments;
+    try {
+      await submit(detail, () => {
+        if (
+          !isCurrent() ||
+          !this._attachmentsPassValidation(detail.files ?? [])
+        )
+          return false;
+        this._clearAttachments();
+        if (revision === this._draftRevision) this.setValue("");
+        return true;
+      });
+    } catch {
+      if (isCurrent()) this._attachmentSendFailed = true;
+    } finally {
+      if (this._attachmentSubmission === attachments)
+        this._attachmentSubmission = undefined;
     }
   }
 
@@ -450,23 +674,119 @@ export class ChatInput extends LitElement {
     ta.style.height = `${ta.scrollHeight}px`;
   }
 
+  private _attachmentErrorLabel(
+    rejection: AttachmentRejection,
+    labels: Required<ComposerLabels>,
+  ): string {
+    const name = rejection.name || labels.unnamedAttachment;
+    if (rejection.kind === "type")
+      return formatAttachmentLabel(labels.attachmentTypeError, name);
+
+    let numberFormat: Intl.NumberFormat;
+    try {
+      numberFormat = new Intl.NumberFormat(this.locale.trim() || "en");
+    } catch {
+      numberFormat = new Intl.NumberFormat("en");
+    }
+    if (rejection.kind === "count") {
+      return formatAttachmentLabel(
+        labels.attachmentCountError,
+        name,
+        numberFormat.format(rejection.limit),
+      );
+    }
+    return formatAttachmentLabel(
+      labels.attachmentSizeError,
+      name,
+      `${numberFormat.format(rejection.limit)} B`,
+    );
+  }
+
+  private _renderAttachments(labels: Required<ComposerLabels>) {
+    const items = repeat(
+      this._attachments,
+      (attachment) => attachment,
+      (attachment) => this._renderAttachment(attachment, labels),
+    );
+    const errors = this._attachmentRejections.map(
+      (rejection) =>
+        html`<li dir="auto">
+          ${this._attachmentErrorLabel(rejection, labels)}
+        </li>`,
+    );
+    return html`
+      ${
+        this._attachments.length > 0
+          ? html`<ul
+              class="chat-input-attachments"
+              aria-label=${labels.pendingAttachments}
+              role="list"
+            >
+              ${items}
+            </ul>`
+          : nothing
+      }
+      <div class="chat-input-attachment-status" role="status">
+        ${
+          errors.length > 0
+            ? html`<ul>
+                ${errors}
+              </ul>`
+            : nothing
+        }
+        ${this._attachmentSendFailed ? html`<p>${labels.attachmentSendError}</p>` : nothing}
+      </div>
+    `;
+  }
+
+  private _renderAttachment(
+    attachment: PendingAttachment,
+    labels: Required<ComposerLabels>,
+  ) {
+    const name = attachment.file.name || labels.unnamedAttachment;
+    const removeLabel = formatAttachmentLabel(labels.removeAttachment, name);
+    return html`
+      <li class="chat-input-attachment">
+        ${
+          attachment.previewUrl
+            ? html`<img
+                class="chat-input-attachment-preview"
+                src=${attachment.previewUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                @error=${() => this._handlePreviewError(attachment)}
+              />`
+            : nothing
+        }
+        <bdi class="chat-input-attachment-name" title=${name}>${name}</bdi>
+        <button
+          type="button"
+          class="chat-input-attachment-remove"
+          aria-label=${removeLabel}
+          title=${removeLabel}
+          ?disabled=${!this._canAddAttachments}
+          @click=${() => this._removeAttachment(attachment)}
+        >
+          ${chatInputIcons.remove()}
+        </button>
+      </li>
+    `;
+  }
+
   render() {
-    const canSend =
-      this._value.trim().length > 0 &&
-      !this.busy &&
-      !this.streaming &&
-      !this.disabled &&
-      !this._listening;
     const showVoiceButton =
       this.showVoiceInput && ChatInput.isVoiceInputSupported();
     const fieldLocked = this.disabled || this._listening;
     const L = this._labels;
+    const filePickerRevision = this._filePickerRevision;
 
     return html`
       <div
         class="chat-input-wrapper ${fieldLocked ? "chat-input-wrapper--locked" : ""}"
         @click=${this._handleWrapperClick}
       >
+        ${this.enableAttachments ? this._renderAttachments(L) : nothing}
         <div
           class="chat-input-field ${this._listening ? "chat-input-field--listening" : ""}"
         >
@@ -478,6 +798,7 @@ export class ChatInput extends LitElement {
             .value=${this._value}
             @input=${this._handleInput}
             @keydown=${this._handleKeydown}
+            @paste=${this._handlePaste}
           ></textarea>
           ${
             this._listening
@@ -498,9 +819,37 @@ export class ChatInput extends LitElement {
         <div class="chat-input-toolbar">
           <div
             class="chat-input-toolbar-start"
-            ?inert=${this.disabled || this.busy || this.streaming}
-            aria-disabled=${this.disabled || this.busy || this.streaming ? "true" : "false"}
+            ?inert=${this._composerLocked}
+            aria-disabled=${this._composerLocked ? "true" : "false"}
           >
+            ${
+              this.enableAttachments
+                ? html`
+                    ${keyed(
+                      filePickerRevision,
+                      html`<input
+                        type="file"
+                        class="chat-input-file-picker"
+                        hidden
+                        multiple
+                        accept=${this.attachmentOptions?.accept ?? ""}
+                        ?disabled=${!this._canAddAttachments}
+                        @change=${(event: Event) => this._handleFilesPicked(event, filePickerRevision)}
+                      />`,
+                    )}
+                    <button
+                      type="button"
+                      class="chat-input-btn chat-input-attach"
+                      aria-label=${L.attachFiles}
+                      title=${L.attachFiles}
+                      ?disabled=${!this._canAddAttachments}
+                      @click=${this._openFilePicker}
+                    >
+                      ${chatInputIcons.attach()}
+                    </button>
+                  `
+                : nothing
+            }
             <slot name="actions"></slot>
           </div>
           <div class="chat-input-toolbar-end">
@@ -524,7 +873,7 @@ export class ChatInput extends LitElement {
                               type="button"
                               class="chat-input-btn chat-input-voice ${this._listening ? "chat-input-voice--active" : ""}"
                               @click=${this._toggleVoice}
-                              ?disabled=${this.disabled || this.busy}
+                              ?disabled=${this._composerLocked}
                               aria-label=${this._listening ? L.voiceStop : L.voiceStart}
                               aria-pressed=${this._listening}
                               title=${this._listening ? L.voiceStopTitle : L.voiceStartTitle}
@@ -537,7 +886,7 @@ export class ChatInput extends LitElement {
                     <button
                       class="chat-input-btn chat-input-send"
                       @click=${this._submit}
-                      ?disabled=${!canSend}
+                      ?disabled=${!this._canSend}
                       aria-label=${L.send}
                       title=${L.sendTitle}
                     >

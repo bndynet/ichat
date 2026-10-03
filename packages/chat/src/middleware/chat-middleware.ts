@@ -1,5 +1,13 @@
 import type { ChatMessage, MessagePart } from "@bndynet/ichat-messages";
 
+/** Snapshot of the original attachments and active conversation for beforeSend. */
+export interface ChatBeforeSendContext {
+  readonly files: readonly File[];
+  readonly conversationId?: string;
+  /** Aborted when the chat abandons the pending submission. */
+  readonly signal: AbortSignal;
+}
+
 /**
  * Middleware hook for intercepting and transforming messages flowing through
  * `<i-chat>`. Register with `chat.use(middleware)`.
@@ -13,11 +21,12 @@ export interface ChatMiddleware {
 
   /**
    * Called before the `send` event is dispatched.
-   * Transform or validate the outgoing content.
+   * Transform the outgoing text or validate it together with the draft files.
    * Return a string to replace the content, or `null`/`undefined` to block the send.
    */
   beforeSend?: (
     content: string,
+    context: ChatBeforeSendContext,
   ) => string | null | undefined | Promise<string | null | undefined>;
 
   /**
@@ -47,7 +56,10 @@ export interface MiddlewareChain {
   readonly middlewares: readonly ChatMiddleware[];
   use(middleware: ChatMiddleware): () => void;
   remove(name: string): boolean;
-  executeBeforeSend(content: string): Promise<string | null>;
+  executeBeforeSend(
+    content: string,
+    context?: ChatBeforeSendContext,
+  ): Promise<string | null>;
   executeAfterMessageAdded(message: ChatMessage): ChatMessage | null;
   executeBeforeAppendPart(
     messageId: string,
@@ -79,15 +91,22 @@ export function createMiddlewareChain(): MiddlewareChain {
       return true;
     },
 
-    async executeBeforeSend(content: string): Promise<string | null> {
-      let result: string | null = content;
+    async executeBeforeSend(
+      content: string,
+      context: ChatBeforeSendContext = {
+        files: Object.freeze([]),
+        signal: new AbortController().signal,
+      },
+    ): Promise<string | null> {
+      let result = content;
       for (const mw of middlewares) {
+        if (context.signal.aborted) return null;
         if (!mw.beforeSend) continue;
-        const next = await mw.beforeSend(result!);
+        const next = await mw.beforeSend(result, context);
         if (next == null) return null;
         result = next;
       }
-      return result;
+      return context.signal.aborted ? null : result;
     },
 
     executeAfterMessageAdded(message: ChatMessage): ChatMessage | null {

@@ -1,4 +1,5 @@
 export { ChatInput } from "./components/chat-input.js";
+export type { ChatAttachmentOptions, ChatSendDetail } from "./attachments.js";
 export type { ComposerLabels } from "./i18n.js";
 export {
   resolveComposerLabels,

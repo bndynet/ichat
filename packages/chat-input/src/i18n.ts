@@ -25,10 +25,22 @@ export interface ComposerLabels {
   voiceStop: string;
   /** Voice button `title` while listening. */
   voiceStopTitle: string;
+  attachFiles?: string;
+  pendingAttachments?: string;
+  /** Use `{name}` for the filename. */
+  removeAttachment?: string;
+  unnamedAttachment?: string;
+  /** Use `{name}` for the filename. */
+  attachmentTypeError?: string;
+  /** Use `{name}` and `{limit}` for the filename and formatted size limit. */
+  attachmentSizeError?: string;
+  /** Use `{name}` and `{limit}` for the filename and maximum file count. */
+  attachmentCountError?: string;
+  attachmentSendError?: string;
 }
 
 /** English (default) composer strings. */
-export const COMPOSER_LABELS_EN: ComposerLabels = {
+export const COMPOSER_LABELS_EN: Required<ComposerLabels> = {
   placeholder: "Type a message…",
   voiceListening: "Listening…",
   send: "Send",
@@ -39,10 +51,19 @@ export const COMPOSER_LABELS_EN: ComposerLabels = {
   voiceStartTitle: "Voice input",
   voiceStop: "Stop voice input",
   voiceStopTitle: "Stop dictation",
+  attachFiles: "Add files",
+  pendingAttachments: "Pending attachments",
+  removeAttachment: "Remove {name}",
+  unnamedAttachment: "Unnamed attachment",
+  attachmentTypeError: "{name} is not an allowed file type.",
+  attachmentSizeError: "{name} exceeds the {limit} file size limit.",
+  attachmentCountError:
+    "Could not add {name}. The attachment limit is {limit}.",
+  attachmentSendError: "Could not send the attachments. Try again.",
 };
 
 /** Simplified Chinese composer strings. */
-export const COMPOSER_LABELS_ZH_CN: ComposerLabels = {
+export const COMPOSER_LABELS_ZH_CN: Required<ComposerLabels> = {
   placeholder: "输入消息…",
   voiceListening: "正在聆听…",
   send: "发送",
@@ -53,9 +74,17 @@ export const COMPOSER_LABELS_ZH_CN: ComposerLabels = {
   voiceStartTitle: "语音输入",
   voiceStop: "停止语音输入",
   voiceStopTitle: "停止听写",
+  attachFiles: "添加文件",
+  pendingAttachments: "待发送附件",
+  removeAttachment: "移除 {name}",
+  unnamedAttachment: "未命名附件",
+  attachmentTypeError: "不支持 {name} 的文件类型。",
+  attachmentSizeError: "{name} 超出单文件大小限制（{limit}）。",
+  attachmentCountError: "无法添加 {name}，附件数量上限为 {limit}。",
+  attachmentSendError: "附件发送失败，请重试。",
 };
 
-function pickBuiltInComposerLabels(locale: string): ComposerLabels {
+function pickBuiltInComposerLabels(locale: string): Required<ComposerLabels> {
   const loc = locale.toLowerCase();
   if (loc === "zh" || loc.startsWith("zh-")) return COMPOSER_LABELS_ZH_CN;
   return COMPOSER_LABELS_EN;
@@ -68,7 +97,7 @@ function pickBuiltInComposerLabels(locale: string): ComposerLabels {
 export function resolveComposerLabels(options: {
   locale?: string;
   labels?: Partial<ComposerLabels>;
-}): ComposerLabels {
+}): Required<ComposerLabels> {
   const base = pickBuiltInComposerLabels(options.locale?.trim() || "en");
   if (!options.labels) return base;
   const out = { ...base };

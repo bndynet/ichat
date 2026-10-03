@@ -31,6 +31,11 @@ export default defineConfig({
           page: () => import("./src/pages/builtin/FileSourcePage.vue"),
         },
         {
+          label: "Attachments",
+          icon: "paperclip",
+          page: () => import("./src/pages/builtin/AttachmentsPage.vue"),
+        },
+        {
           label: "Progress",
           icon: "git-branch",
           page: () => import("./src/pages/builtin/ProgressPage.vue"),

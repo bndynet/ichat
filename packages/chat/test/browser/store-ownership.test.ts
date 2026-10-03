@@ -16,13 +16,14 @@ import type {
   ChatConfirmationResult,
 } from "../../src/components/chat.js";
 import type { ChatConfirmation } from "../../src/components/chat-confirmation.js";
+import type { ChatBeforeSendContext } from "../../src/middleware/chat-middleware.js";
 import type { ComposerInteractionController } from "../../src/controllers/composer-interaction-controller.js";
 import type {
   ChatMessage,
   MessagesChangeDetail,
   TextPart,
 } from "@bndynet/ichat-messages";
-import type { ChatInput } from "@bndynet/ichat-input";
+import type { ChatInput, ChatSendDetail } from "@bndynet/ichat-input";
 
 // ── Test harness ──────────────────────────────────────────────────────────
 
@@ -2022,6 +2023,473 @@ test("render: terminal render replaces the partial streaming output", async () =
     second.includes(TERMINAL_TAIL),
     `second message should render the full body, got ${second.length} chars`,
   );
+});
+
+function attachmentTransfer(files: File[], text?: string): DataTransfer {
+  const transfer = new DataTransfer();
+  for (const file of files) transfer.items.add(file);
+  if (text !== undefined) transfer.setData("text/plain", text);
+  return transfer;
+}
+
+function pasteAttachments(
+  textarea: HTMLTextAreaElement,
+  clipboardData: DataTransfer,
+): boolean {
+  return textarea.dispatchEvent(
+    new ClipboardEvent("paste", {
+      clipboardData,
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    }),
+  );
+}
+
+test("attachments: picker and paste share limits and localize individual rejections", async () => {
+  await withIsolatedChat(async (chat) => {
+    assert(
+      !defaultComposer(chat).shadowRoot!.querySelector('input[type="file"]'),
+    );
+    chat.enableAttachments = true;
+    chat.attachmentOptions = {
+      accept: "image/*, .PDF",
+      maxFileBytes: 4,
+      maxFiles: 2,
+    };
+    chat.config = { locale: "zh-CN" };
+    chat.dir = "rtl";
+    await chat.updateComplete;
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const picker = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const textarea = root.querySelector("textarea")!;
+    const selected = new File(["1234"], "ملف.PDF");
+    const oversize = new File(["12345"], "too-big.pdf");
+    picker.files = attachmentTransfer([oversize, selected]).files;
+    picker.dispatchEvent(new Event("change"));
+    await input.updateComplete;
+    const status = root.querySelector('[role="status"]')!;
+    assert(status.textContent?.includes("too-big.pdf 超出单文件大小限制"));
+    assertEqual(picker.value, "");
+
+    const badImage = new File(["no"], "截图.png", { type: "image/png" });
+    const badType = new File(["x"], "<a>.txt", { type: "text/plain" });
+    const extra = new File(["x"], "extra.pdf");
+    assert(
+      pasteAttachments(
+        textarea,
+        attachmentTransfer([badImage, badType, extra], "draft text"),
+      ),
+    );
+    assert(pasteAttachments(textarea, attachmentTransfer([], "plain text")));
+    await input.updateComplete;
+
+    const list = root.querySelector(".chat-input-attachments")!;
+    assertEqual(list.getAttribute("aria-label"), "待发送附件");
+    assert(
+      list.compareDocumentPosition(textarea) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    assertDeepEqual(
+      Array.from(list.querySelectorAll("bdi"), (name) => name.textContent),
+      ["ملف.PDF", "截图.png"],
+    );
+    assert(status.textContent?.includes("不支持 <a>.txt 的文件类型"));
+    assert(status.textContent?.includes("附件数量上限为 2"));
+    assert(!status.querySelector("a"));
+
+    const image = list.querySelector("img")!;
+    assert(image.src.startsWith("blob:"));
+    const previewUrl = image.src;
+    image.dispatchEvent(new Event("error"));
+    await input.updateComplete;
+    assert(!list.querySelector("img"));
+    assert(list.textContent?.includes("截图.png"));
+    assertEqual(
+      await fetch(previewUrl).then(
+        () => true,
+        () => false,
+      ),
+      false,
+    );
+
+    chat.config = {
+      locale: "fr",
+      labels: {
+        composer: {
+          attachFiles: "Joindre",
+          removeAttachment: "Supprimer {name}",
+        },
+      },
+    };
+    await chat.updateComplete;
+    await input.updateComplete;
+    assertEqual(
+      root.querySelector(".chat-input-attach")!.getAttribute("aria-label"),
+      "Joindre",
+    );
+    assertEqual(list.getAttribute("aria-label"), "Pending attachments");
+    const remove = list.querySelector<HTMLButtonElement>("button")!;
+    assertEqual(remove.getAttribute("aria-label"), "Supprimer ملف.PDF");
+    remove.focus();
+    remove.click();
+    await input.updateComplete;
+    assertEqual(root.activeElement, list.querySelector("button"));
+    assertEqual(list.querySelectorAll("li").length, 1);
+  });
+});
+
+test("attachments: asynchronous middleware retains drafts until a successful handoff", async () => {
+  await withIsolatedChat(async (chat) => {
+    chat.enableAttachments = true;
+    await chat.updateComplete;
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const textarea = root.querySelector("textarea")!;
+    const send = root.querySelector<HTMLButtonElement>(".chat-input-send")!;
+    const transfer = attachmentTransfer([new File(["file"], "report.txt")]);
+    assert(
+      !pasteAttachments(textarea, transfer),
+      "file-only paste should handle the default action",
+    );
+    input.setValue("original");
+    await input.updateComplete;
+
+    const entered = deferred();
+    const release = deferred();
+    const sent: ChatSendDetail[] = [];
+    let calls = 0;
+    chat.addEventListener("send", (event) =>
+      sent.push((event as CustomEvent<ChatSendDetail>).detail),
+    );
+    chat.use({
+      name: "attachment-middleware",
+      async beforeSend(content) {
+        calls++;
+        if (calls === 1) return null;
+        if (calls === 2) throw new Error("middleware failed");
+        entered.resolve();
+        await release.promise;
+        return `Processed ${content}`;
+      },
+    });
+
+    send.click();
+    await nextFrame();
+    assertEqual(sent.length, 0);
+    assertEqual(textarea.value, "original");
+    assert(root.querySelector(".chat-input-attachment"));
+    send.click();
+    await nextFrame();
+    assert(
+      root
+        .querySelector('[role="status"]')!
+        .textContent?.includes("Could not send"),
+    );
+    assert(root.querySelector(".chat-input-attachment"));
+
+    send.click();
+    await entered.promise;
+    await input.updateComplete;
+    assert(chat.busy && send.disabled);
+    send.click();
+    input.setValue("next draft");
+    release.resolve();
+    await nextFrame();
+    assertEqual(calls, 3);
+    assertEqual(sent.length, 1);
+    assertEqual(sent[0].content, "Processed original");
+    assertEqual(sent[0].files?.[0], transfer.files[0]);
+    assertEqual(textarea.value, "next draft");
+    assert(!root.querySelector(".chat-input-attachment"));
+    assert(!chat.busy);
+  });
+});
+
+test("attachments: switching conversations aborts the old draft and lets the next one send", async () => {
+  await withIsolatedChat(async (chat) => {
+    chat.setAttribute("conversation-id", "a");
+    chat.enableAttachments = true;
+    await chat.updateComplete;
+    assertEqual(chat.conversationId, "a");
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const textarea = root.querySelector("textarea")!;
+    const send = root.querySelector<HTMLButtonElement>(".chat-input-send")!;
+
+    const oldGate = deferred();
+    const newGate = deferred();
+    const oldPicker =
+      root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const contexts: ChatBeforeSendContext[] = [];
+    const reachedSecondHook: (string | undefined)[] = [];
+    const sent: ChatSendDetail[] = [];
+    chat.use({
+      name: "validate-for-conversation",
+      async beforeSend(content, context) {
+        contexts.push(context);
+        await (context.conversationId === "a"
+          ? oldGate.promise
+          : newGate.promise);
+        return content;
+      },
+    });
+    chat.use({
+      name: "after-validation",
+      beforeSend(content, context) {
+        reachedSecondHook.push(context.conversationId);
+        return content;
+      },
+    });
+    chat.addEventListener("send", (event) =>
+      sent.push((event as CustomEvent<ChatSendDetail>).detail),
+    );
+
+    pasteAttachments(textarea, attachmentTransfer([new File(["a"], "a.txt")]));
+    input.setValue("Draft for A");
+    await input.updateComplete;
+    send.click();
+    chat.messages = [textMsg("a-history", "Same conversation")];
+    chat.conversationId = "a";
+    await chat.updateComplete;
+    await input.updateComplete;
+    assert(root.querySelector(".chat-input-attachment"));
+    assert(
+      !contexts[0].signal.aborted,
+      "same-conversation history updates should keep the draft",
+    );
+
+    chat.conversationId = "b";
+    chat.messages = [textMsg("b-history", "New conversation")];
+    oldPicker.files = attachmentTransfer([
+      new File(["late"], "late-a.txt"),
+    ]).files;
+    oldPicker.dispatchEvent(new Event("change"));
+    assert(contexts[0].signal.aborted);
+    assert(!chat.busy);
+    await chat.updateComplete;
+    await input.updateComplete;
+    assert(!root.querySelector(".chat-input-attachment"));
+    assert(root.querySelector('input[type="file"]') !== oldPicker);
+    assertEqual(textarea.value, "");
+
+    pasteAttachments(textarea, attachmentTransfer([new File(["b"], "b.txt")]));
+    await input.updateComplete;
+    send.click();
+    assertEqual(contexts[1].conversationId, "b");
+    oldGate.resolve();
+    await nextFrame();
+    assert(chat.busy, "old middleware must not unlock the new submission");
+    assertEqual(sent.length, 0);
+    assertDeepEqual(reachedSecondHook, []);
+
+    newGate.resolve();
+    await nextFrame();
+    assertDeepEqual(reachedSecondHook, ["b"]);
+    assertDeepEqual(
+      sent.map(({ content, files }) => ({
+        content,
+        names: files?.map((file) => file.name),
+      })),
+      [{ content: "", names: ["b.txt"] }],
+    );
+    assert(!chat.busy);
+  });
+});
+
+test("attachments: clear abandons an in-flight file submission and keeps the text draft", async () => {
+  await withIsolatedChat(async (chat) => {
+    chat.enableAttachments = true;
+    await chat.updateComplete;
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    let signal: AbortSignal | undefined;
+    let reject: (reason: Error) => void = () => {};
+    const validation = new Promise<string>((_, fail) => {
+      reject = fail;
+    });
+    chat.use({
+      name: "pending-file",
+      beforeSend(_, context) {
+        signal = context.signal;
+        return validation;
+      },
+    });
+    let sends = 0;
+    chat.addEventListener("send", () => sends++);
+
+    const textarea = root.querySelector("textarea")!;
+    pasteAttachments(
+      textarea,
+      attachmentTransfer([new File(["draft"], "draft.txt")]),
+    );
+    await input.updateComplete;
+    root.querySelector<HTMLButtonElement>(".chat-input-send")!.click();
+    input.setValue("Keep this draft");
+    chat.clear();
+    assert(signal?.aborted);
+    assert(!chat.busy);
+    reject(new Error("Old file validation failed"));
+    await nextFrame();
+    assert(!root.querySelector(".chat-input-attachment"));
+    assert(
+      !root
+        .querySelector('[role="status"]')!
+        .textContent?.includes("Could not send"),
+    );
+    assertEqual(textarea.value, "Keep this draft");
+    assertEqual(sends, 0);
+  });
+});
+
+test("attachments: beforeSend validates file-only drafts and still transforms plain text", async () => {
+  await withIsolatedChat(async (chat) => {
+    chat.enableAttachments = true;
+    await chat.updateComplete;
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const textarea = root.querySelector("textarea")!;
+    const send = root.querySelector<HTMLButtonElement>(".chat-input-send")!;
+    const validated: { content: string; names: string[] }[] = [];
+    const sent: ChatSendDetail[] = [];
+    chat.use({
+      name: "legacy-text-hook",
+      beforeSend: (content) => content.toUpperCase(),
+    });
+    chat.use({
+      name: "validate-files",
+      beforeSend(content, { files }) {
+        validated.push({ content, names: files.map((file) => file.name) });
+        return files.some((file) => file.name === "reject.txt")
+          ? null
+          : content;
+      },
+    });
+    chat.addEventListener("send", (event) =>
+      sent.push((event as CustomEvent<ChatSendDetail>).detail),
+    );
+
+    pasteAttachments(
+      textarea,
+      attachmentTransfer([new File(["bad"], "reject.txt")]),
+    );
+    await input.updateComplete;
+    send.click();
+    await nextFrame();
+    assertEqual(sent.length, 0);
+    assert(root.querySelector(".chat-input-attachment"));
+    root
+      .querySelector<HTMLButtonElement>(".chat-input-attachment-remove")!
+      .click();
+
+    pasteAttachments(
+      textarea,
+      attachmentTransfer([new File(["ok"], "allow.txt")]),
+    );
+    await input.updateComplete;
+    send.click();
+    await nextFrame();
+    assertEqual(sent[0].content, "");
+    assertEqual(sent[0].files?.[0].name, "allow.txt");
+
+    input.setValue("plain text");
+    await input.updateComplete;
+    send.click();
+    await nextFrame();
+    assertDeepEqual(sent[1], { content: "PLAIN TEXT" });
+    assertDeepEqual(validated, [
+      { content: "", names: ["reject.txt"] },
+      { content: "", names: ["allow.txt"] },
+      { content: "PLAIN TEXT", names: [] },
+    ]);
+  });
+});
+
+test("attachments: standalone composer sends files without text and cleans up on disconnect", async () => {
+  const input = document.createElement("i-chat-input");
+  input.setAttribute("enable-attachments", "");
+  document.body.append(input);
+  try {
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const textarea = root.querySelector("textarea")!;
+    const send = root.querySelector<HTMLButtonElement>(".chat-input-send")!;
+    const files = Array.from(
+      { length: 6 },
+      (_, index) =>
+        new File(
+          [index ? "x" : new Uint8Array(5 * 1024 * 1024 + 1)],
+          `${index}.bin`,
+        ),
+    );
+    pasteAttachments(textarea, attachmentTransfer(files));
+    await input.updateComplete;
+    const sent = new Promise<ChatSendDetail>((resolve) =>
+      input.addEventListener(
+        "send",
+        (event) => {
+          resolve((event as CustomEvent<ChatSendDetail>).detail);
+        },
+        { once: true },
+      ),
+    );
+    assert(!send.disabled);
+    send.click();
+    const detail = await sent;
+    assertEqual(detail.content, "");
+    assertDeepEqual(
+      detail.files?.map((file) => file.name),
+      files.map((file) => file.name),
+    );
+    await input.updateComplete;
+    assert(!root.querySelector(".chat-input-attachment"));
+
+    pasteAttachments(
+      textarea,
+      attachmentTransfer([new File(["old"], "old.txt")]),
+    );
+    input.setValue("Old draft");
+    await input.updateComplete;
+    assert(root.querySelector(".chat-input-attachment"));
+    input.conversationId = "next";
+    await input.updateComplete;
+    assert(!root.querySelector(".chat-input-attachment"));
+    assertEqual(textarea.value, "");
+
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const png = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve),
+    );
+    assert(png);
+    pasteAttachments(
+      textarea,
+      attachmentTransfer([
+        new File([png], "screen.png", { type: "image/png" }),
+      ]),
+    );
+    await input.updateComplete;
+    const image = root.querySelector("img")!;
+    image.loading = "eager";
+    await image.decode();
+    assertEqual(image.naturalWidth, 1);
+    const previewUrl = image.src;
+    input.remove();
+    assertEqual(
+      await fetch(previewUrl).then(
+        () => true,
+        () => false,
+      ),
+      false,
+    );
+  } finally {
+    input.remove();
+  }
 });
 
 // ── Mock ReactiveControllerHost ──────────────────────────────────────────

@@ -22,7 +22,11 @@ import {
   removeMessageById,
   clearMessages,
 } from "@bndynet/ichat-messages";
-import { ChatInput } from "@bndynet/ichat-input";
+import {
+  ChatInput,
+  type ChatAttachmentOptions,
+  type ChatSendDetail,
+} from "@bndynet/ichat-input";
 import { ChatRunController } from "../controllers/chat-run-controller.js";
 import type {
   ChatMessageAddOutcome,
@@ -47,6 +51,7 @@ import "./chat-confirmation.js";
 import "./chat-options.js";
 import {
   createMiddlewareChain,
+  type ChatBeforeSendContext,
   type ChatMiddleware,
   type MiddlewareChain,
 } from "../middleware/chat-middleware.js";
@@ -68,6 +73,11 @@ export type {
 export type ChatConfirmationVariant = "default" | "danger";
 
 export type ChatMessageMode = "uncontrolled" | "controlled";
+
+interface ChatSubmission {
+  controller: AbortController;
+  hasFiles: boolean;
+}
 
 export interface ChatConfirmationRequest {
   id?: string;
@@ -234,7 +244,7 @@ export interface ChatComposerInteractionChangeDetail {
  * Voice-related props `showVoiceInput`, `voiceLang`, and `voiceListeningLabel` are forwarded to
  * the default `<i-chat-input>` (same behavior as using that element directly).
  *
- * @fires send - `{ detail: { content: string } }` when user submits a message
+ * @fires send - `ChatSendDetail` when the user submits a message
  * @fires cancel - Fired when user clicks cancel during streaming
  * @fires messages-change - `{ detail: MessagesChangeDetail }` after an uncontrolled mutation commits
  *   or a controlled mutation is proposed. Controlled events are cancelable; call `preventDefault()`
@@ -288,6 +298,23 @@ export class Chat<
    */
   @property({ type: Array }) messages: ExtendedChatMessage<TExtraParts>[] = [];
 
+  private _conversationId = "";
+
+  /** Identify the active conversation when the same element renders several chats. */
+  @property({ attribute: "conversation-id" })
+  get conversationId(): string {
+    return this._conversationId;
+  }
+
+  set conversationId(value: string) {
+    const id = value ?? "";
+    if (id === this._conversationId) return;
+    this._conversationId = id;
+    const input = this._input;
+    if (input) input.conversationId = id;
+    this._abortSubmission();
+  }
+
   @property({ type: Object }) config: ChatConfig = {};
   @property() emptyText = "";
   /**
@@ -297,6 +324,13 @@ export class Chat<
   @property() placeholder = "";
   /** Disable the input area. */
   @property({ type: Boolean, reflect: true }) disabled = false;
+
+  /** Enable local file selection, paste, and previews in the default input. */
+  @property({ type: Boolean, attribute: "enable-attachments" })
+  enableAttachments = false;
+
+  /** Optional file type, size, and count limits for the default input. */
+  @property({ attribute: false }) attachmentOptions?: ChatAttachmentOptions;
 
   /**
    * When true (default), the default `<i-chat-input>` shows a voice button if the browser
@@ -348,10 +382,10 @@ export class Chat<
    * than assign it.
    */
   get busy(): boolean {
-    return this._submitting || this._streaming;
+    return this._submission !== undefined || this._streaming;
   }
 
-  @state() private _submitting = false;
+  @state() private _submission?: ChatSubmission;
   @state() private _streaming = false;
 
   private _slotCtrl = new SlotForwardingController(this);
@@ -614,6 +648,8 @@ export class Chat<
   }
 
   clear(): void {
+    this._input?.resetAttachments();
+    if (this._submission?.hasFiles) this._abortSubmission();
     this._store.commitMessages(clearMessages(), { reason: "message:clear" });
     this._pendingCommands.clear();
     if (this._messages) {
@@ -1095,6 +1131,7 @@ export class Chat<
 
   override disconnectedCallback(): void {
     this._pendingCommands.clear();
+    this._abortSubmission();
     // Dispose all plugins. Errors in individual teardowns are caught so
     // one broken plugin cannot prevent the rest from cleaning up.
     for (const [, dispose] of this._pluginDisposers) {
@@ -1321,24 +1358,50 @@ export class Chat<
     return this.disabled || this.busy || !!this._composerInteractionCtrl.active;
   }
 
-  private async _handleSend(
-    e: CustomEvent<{ content: string }>,
-  ): Promise<void> {
+  private async _handleSend(e: CustomEvent<ChatSendDetail>): Promise<void> {
     e.stopPropagation();
+    await this._submitMessage(e.detail);
+  }
+
+  private readonly _submitWithAttachments = (
+    detail: ChatSendDetail,
+    commit: () => boolean,
+  ): Promise<void> =>
+    this._submitMessage(
+      detail,
+      () =>
+        this.enableAttachments && !this._slotCtrl.hasCustomInput && commit(),
+    );
+
+  private async _submitMessage(
+    detail: ChatSendDetail,
+    commit?: () => boolean,
+  ): Promise<void> {
     if (this._sendBlocked) return;
 
-    this._setSubmittingState(true);
+    const files = detail.files?.slice() ?? [];
+    const submission = {
+      controller: new AbortController(),
+      hasFiles: files.length > 0,
+    };
+    const context: ChatBeforeSendContext = Object.freeze({
+      files: Object.freeze(files.slice()),
+      conversationId: this.conversationId || undefined,
+      signal: submission.controller.signal,
+    });
+    this._setSubmission(submission);
     try {
-      // Run through beforeSend middleware chain. `_submitting` closes the
-      // duplicate-send window while an async middleware is pending.
+      // The submission also owns the busy lock while middleware is pending.
       const processed = await this._middlewareChain.executeBeforeSend(
-        e.detail.content,
+        detail.content,
+        context,
       );
       if (processed == null) return; // Dropped by middleware
 
       // State may have changed while middleware was awaiting. Ignore this
       // submission if the chat became unavailable for any other reason.
       if (
+        this._submission !== submission ||
         this.disabled ||
         this._streaming ||
         this._composerInteractionCtrl.active
@@ -1346,15 +1409,21 @@ export class Chat<
         return;
       }
 
+      if (commit && !commit()) return;
+
       this.dispatchEvent(
-        new CustomEvent("send", {
-          detail: { content: processed },
+        new CustomEvent<ChatSendDetail>("send", {
+          detail: files.length
+            ? { content: processed, files }
+            : { content: processed },
           bubbles: true,
           composed: true,
         }),
       );
+    } catch (error) {
+      if (!context.signal.aborted) throw error;
     } finally {
-      this._setSubmittingState(false);
+      if (this._submission === submission) this._setSubmission(undefined);
     }
   }
 
@@ -1377,11 +1446,17 @@ export class Chat<
     this._syncBusyState(wasBusy);
   }
 
-  private _setSubmittingState(submitting: boolean): void {
-    if (submitting === this._submitting) return;
+  private _setSubmission(submission: ChatSubmission | undefined): void {
     const wasBusy = this.busy;
-    this._submitting = submitting;
+    this._submission = submission;
     this._syncBusyState(wasBusy);
+  }
+
+  private _abortSubmission(): void {
+    const submission = this._submission;
+    if (!submission) return;
+    submission.controller.abort();
+    if (this._submission === submission) this._setSubmission(undefined);
   }
 
   private _reflectBusyState(): void {
@@ -1502,8 +1577,12 @@ export class Chat<
               : html`
                   <i-chat-input
                     .placeholder=${this.placeholder}
+                    .conversationId=${this.conversationId}
                     .locale=${this.config.locale ?? ""}
                     .labels=${this.config.labels?.composer}
+                    .enableAttachments=${this.enableAttachments}
+                    .attachmentOptions=${this.attachmentOptions}
+                    .submitWithAttachments=${this._submitWithAttachments}
                     .busy=${this.busy}
                     .streaming=${this._streaming}
                     .showVoiceInput=${this.showVoiceInput}

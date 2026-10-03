@@ -26,6 +26,18 @@ export interface ComposerLabels {
   voiceStop: string;
   /** Voice button `title` while listening. */
   voiceStopTitle: string;
+  attachFiles?: string;
+  pendingAttachments?: string;
+  /** Use `{name}` for the filename. */
+  removeAttachment?: string;
+  unnamedAttachment?: string;
+  /** Use `{name}` for the filename. */
+  attachmentTypeError?: string;
+  /** Use `{name}` and `{limit}` for the filename and formatted size limit. */
+  attachmentSizeError?: string;
+  /** Use `{name}` and `{limit}` for the filename and maximum file count. */
+  attachmentCountError?: string;
+  attachmentSendError?: string;
 }
 
 /** Strings for the collapsible reasoning / "thinking" block. */
@@ -153,6 +165,15 @@ export const CHAT_LABELS_EN: ChatLabels = {
     voiceStartTitle: "Voice input",
     voiceStop: "Stop voice input",
     voiceStopTitle: "Stop dictation",
+    attachFiles: "Add files",
+    pendingAttachments: "Pending attachments",
+    removeAttachment: "Remove {name}",
+    unnamedAttachment: "Unnamed attachment",
+    attachmentTypeError: "{name} is not an allowed file type.",
+    attachmentSizeError: "{name} exceeds the {limit} file size limit.",
+    attachmentCountError:
+      "Could not add {name}. The attachment limit is {limit}.",
+    attachmentSendError: "Could not send the attachments. Try again.",
   },
   reasoning: {
     thinking: "Thinking...",
@@ -218,6 +239,14 @@ export const CHAT_LABELS_ZH_CN: ChatLabels = {
     voiceStartTitle: "语音输入",
     voiceStop: "停止语音输入",
     voiceStopTitle: "停止听写",
+    attachFiles: "添加文件",
+    pendingAttachments: "待发送附件",
+    removeAttachment: "移除 {name}",
+    unnamedAttachment: "未命名附件",
+    attachmentTypeError: "不支持 {name} 的文件类型。",
+    attachmentSizeError: "{name} 超出单文件大小限制（{limit}）。",
+    attachmentCountError: "无法添加 {name}，附件数量上限为 {limit}。",
+    attachmentSendError: "附件发送失败，请重试。",
   },
   reasoning: {
     thinking: "正在分析...",
