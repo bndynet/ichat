@@ -33,6 +33,8 @@ Properties, methods, and events of the `<i-chat>` shell, plus slots and per-mess
 
 **Methods:** `requestConfirmation`, `clearConfirmations`, `requestOptions`, `clearOptions`, `requestComposerInteraction`, `completeComposerInteraction`, `cancelComposerInteraction`, `clearComposerInteractions`, `addMessage`, `updateMessage`, `appendPart`, `tryUpdatePart`, `updatePart`, `tryUpdateToolCall`, `tryUpdateTodoItem`, `tryApplyMessagePartUpdateEvent`, `tryApplyTodoItemUpdateEvent`, `removeMessage`, `replyMessage`, `clearReplyMessage`, `clear`, `cancel`, `cancelMessage`, `showError`, `dismissError`, `updateProgressStep`, `addErrorMessage`, `scrollToMessage`, `scrollToPart`, `focusInput`
 
+`clear(options?: ChatClearOptions)` clears messages and drops pending attachments. Set `resetComposer: true` to clear the default text draft, stop dictation, and abort any submission still in `beforeSend`. [Starting a blank conversation](./composer.md#reuse-the-composer-across-conversations)
+
 **Events on `<i-chat>`:**
 
 | Event                         | Detail                                                                                             | Notes                                                                                                                                                                                                         |

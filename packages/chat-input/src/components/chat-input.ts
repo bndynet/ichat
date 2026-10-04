@@ -146,9 +146,7 @@ export class ChatInput extends LitElement {
     const id = value ?? "";
     if (id === this._conversationId) return;
     this._conversationId = id;
-    this.resetAttachments();
-    this.setValue("");
-    this._stopVoiceRecognition(true);
+    this.resetDraft();
   }
 
   /** Enable the built-in local attachment picker and paste handling. */
@@ -439,6 +437,13 @@ export class ChatInput extends LitElement {
     this._filePickerRevision++;
     this._attachmentSubmission = undefined;
     this._clearAttachments();
+  }
+
+  /** @internal Resets the built-in composer at a conversation boundary. */
+  resetDraft(): void {
+    this.resetAttachments();
+    this.setValue("");
+    this._stopVoiceRecognition(true);
   }
 
   /** Focus the textarea. */

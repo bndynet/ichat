@@ -1,5 +1,6 @@
 export { Chat } from "./components/chat.js";
 export type {
+  ChatClearOptions,
   ChatComposerInteractionCancelReason,
   ChatComposerInteractionChangeDetail,
   ChatComposerInteractionRequest,

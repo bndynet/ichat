@@ -74,6 +74,11 @@ export type ChatConfirmationVariant = "default" | "danger";
 
 export type ChatMessageMode = "uncontrolled" | "controlled";
 
+export interface ChatClearOptions {
+  /** Also clear the text draft and abort any submission still in beforeSend. */
+  resetComposer?: boolean;
+}
+
 interface ChatSubmission {
   controller: AbortController;
   hasFiles: boolean;
@@ -647,9 +652,11 @@ export class Chat<
     if (this._messages) this._messages.clearReplyMessage(id);
   }
 
-  clear(): void {
-    this._input?.resetAttachments();
-    if (this._submission?.hasFiles) this._abortSubmission();
+  clear(options?: ChatClearOptions): void {
+    const resetComposer = options?.resetComposer === true;
+    if (resetComposer) this._input?.resetDraft();
+    else this._input?.resetAttachments();
+    if (resetComposer || this._submission?.hasFiles) this._abortSubmission();
     this._store.commitMessages(clearMessages(), { reason: "message:clear" });
     this._pendingCommands.clear();
     if (this._messages) {

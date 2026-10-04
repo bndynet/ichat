@@ -130,7 +130,7 @@ chat.use({
 
 ### Reuse the composer across conversations
 
-When the app reuses `<i-chat>` for another conversation, set `conversationId` (HTML attribute `conversation-id`) alongside its message history. Changing the ID clears the default composer's draft and aborts any submission still in `beforeSend`. Keep the ID stable for history refreshes in the same conversation. Standalone `<i-chat-input>` supports the same property for clearing its draft. Calling `chat.clear()` also drops pending attachments and their in-flight submission while keeping the text draft.
+When the app reuses `<i-chat>` for another conversation, set `conversationId` (HTML attribute `conversation-id`) alongside its message history. Changing the ID clears the default composer's draft and aborts any submission still in `beforeSend`. Keep the ID stable for history refreshes in the same conversation. Standalone `<i-chat-input>` supports the same property for clearing its draft.
 
 ```javascript
 function openConversation(conversation) {
@@ -138,6 +138,8 @@ function openConversation(conversation) {
   chat.messages = conversation.messages;
 }
 ```
+
+To start a blank conversation, use `chat.clear({ resetComposer: true })`. It clears messages and the full default composer draft, stops dictation, and aborts pending text or attachment submissions in `beforeSend`. Calling `chat.clear()` with the default options keeps the text draft and lets pending text-only submissions finish while dropping any pending attachments.
 
 When uploading in a `send` listener, capture the destination conversation at the start of the listener so that a subsequent switch does not change where the app stores the result. The receiving app owns upload retries and errors after handoff.
 

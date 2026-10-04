@@ -2346,6 +2346,71 @@ test("attachments: clear abandons an in-flight file submission and keeps the tex
   });
 });
 
+test("clear: resetting the composer is opt-in and aborts a pending text submission", async () => {
+  await withIsolatedChat(async (chat) => {
+    const input = defaultComposer(chat);
+    await input.updateComplete;
+    const root = input.shadowRoot!;
+    const textarea = root.querySelector("textarea")!;
+    const send = root.querySelector<HTMLButtonElement>(".chat-input-send")!;
+    const pending = new Map<
+      string,
+      { finish: () => void; signal: AbortSignal }
+    >();
+    const sent: ChatSendDetail[] = [];
+    chat.use({
+      name: "deferred-text-validation",
+      async beforeSend(content, { signal }) {
+        const gate = deferred();
+        pending.set(content, { finish: gate.resolve, signal });
+        await gate.promise;
+        return content;
+      },
+    });
+    chat.addEventListener("send", (event) =>
+      sent.push((event as CustomEvent<ChatSendDetail>).detail),
+    );
+
+    chat.addMessage(textMsg("history", "History"));
+    input.setValue("first submission");
+    await input.updateComplete;
+    send.click();
+    input.setValue("text draft");
+    chat.clear();
+    assertEqual(chat.messages.length, 0);
+    assertEqual(textarea.value, "text draft");
+    assert(chat.busy && !pending.get("first submission")!.signal.aborted);
+    pending.get("first submission")!.finish();
+    await nextFrame();
+    assertDeepEqual(sent, [{ content: "first submission" }]);
+
+    chat.addMessage(textMsg("new-history", "More history"));
+    send.click();
+    input.setValue("discard this draft");
+    chat.clear({ resetComposer: true });
+    assertEqual(chat.messages.length, 0);
+    assertEqual(textarea.value, "");
+    assert(pending.get("text draft")!.signal.aborted);
+    assert(!chat.busy);
+
+    input.setValue("new conversation");
+    await chat.updateComplete;
+    await input.updateComplete;
+    send.click();
+    pending.get("text draft")!.finish();
+    await nextFrame();
+    assert(chat.busy, "the old validation must not unlock a new submission");
+    assertDeepEqual(sent, [{ content: "first submission" }]);
+    pending.get("new conversation")!.finish();
+    await nextFrame();
+    assertDeepEqual(sent, [
+      { content: "first submission" },
+      { content: "new conversation" },
+    ]);
+    assert(!chat.busy);
+  });
+});
+
 test("attachments: beforeSend validates file-only drafts and still transforms plain text", async () => {
   await withIsolatedChat(async (chat) => {
     chat.enableAttachments = true;
