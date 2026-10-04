@@ -383,3 +383,25 @@
       0 0 0 2px color-mix(in srgb, var(--_input-primary) 22%, transparent);
   }
 }
+
+.chat-input-attach {
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-left: -0.25rem;
+  position: relative;
+  top: 2px;
+  background: color-mix(in srgb, var(--_input-bg) 50%, var(--_input-border));
+  color: var(--_input-placeholder);
+  box-shadow: none;
+
+  svg {
+    width: 56%;
+    height: 56%;
+  }
+
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--_input-border) 16%, transparent);
+    color: var(--_input-text);
+    box-shadow: none;
+  }
+}

@@ -47,6 +47,10 @@ function filledIcon(
 }
 
 export const chatInputIcons = {
+  add(options?: ChatInputIconOptions): TemplateResult {
+    return strokeIcon(svg`<path d="M12 5v14M5 12h14" />`, options);
+  },
+
   attach(options?: ChatInputIconOptions): TemplateResult {
     return strokeIcon(
       svg`<path d="M21.4 11.6 12.2 21a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.9-2.8l9.3-9.3" />`,

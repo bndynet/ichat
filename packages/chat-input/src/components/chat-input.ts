@@ -850,7 +850,7 @@ export class ChatInput extends LitElement {
                       ?disabled=${!this._canAddAttachments}
                       @click=${this._openFilePicker}
                     >
-                      ${chatInputIcons.attach()}
+                      ${chatInputIcons.add()}
                     </button>
                   `
                 : nothing

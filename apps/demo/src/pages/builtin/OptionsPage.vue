@@ -202,7 +202,9 @@ function queueMixed() {
         Single
       </el-button>
       <el-button size="small" @click="requestMulti"> Multi </el-button>
-      <el-button size="small" @click="requestCustomOnly"> Custom only </el-button>
+      <el-button size="small" @click="requestCustomOnly">
+        Custom only
+      </el-button>
       <el-button size="small" @click="requestSingleWithCustom">
         Single + custom
       </el-button>
@@ -257,10 +259,7 @@ function queueMixed() {
       </div>
     </div>
   </i-chat>
-  <ExampleCodeDrawer
-    title="Options code example"
-    :content="optionsExample"
-  />
+  <ExampleCodeDrawer title="Options code example" :content="optionsExample" />
 </template>
 
 <style scoped>
