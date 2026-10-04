@@ -23,7 +23,7 @@
  *
  * Usage:
  *   node tools/coverage.mjs <bundle-dir> [--min-line N] [--min-branch N]
- *                                        [--min-func N]
+ *                                        [--min-func N] [--warn-below-threshold]
  *
  * <bundle-dir> is a disposable build artifact and is deleted on exit.
  */
@@ -48,9 +48,14 @@ function fail(message) {
 function parseArgs(argv) {
   const thresholds = { line: 0, branch: 0, func: 0 };
   let bundleDir = "";
+  let warnBelowThreshold = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--warn-below-threshold") {
+      warnBelowThreshold = true;
+      continue;
+    }
     const threshold = THRESHOLD_FLAGS[arg];
 
     if (threshold) {
@@ -72,7 +77,7 @@ function parseArgs(argv) {
     fail("Usage: node tools/coverage.mjs <bundle-dir> [--min-line N]");
   }
 
-  return { bundleDir, thresholds };
+  return { bundleDir, thresholds, warnBelowThreshold };
 }
 
 function collectTestBundles(bundleDir) {
@@ -216,7 +221,9 @@ function parseReport(stdout) {
 }
 
 async function main() {
-  const { bundleDir, thresholds } = parseArgs(process.argv.slice(2));
+  const { bundleDir, thresholds, warnBelowThreshold } = parseArgs(
+    process.argv.slice(2),
+  );
   const bundles = collectTestBundles(bundleDir);
 
   let result;
@@ -253,15 +260,28 @@ async function main() {
   const measured = measuredFiles === 1 ? "1 file" : `${measuredFiles} files`;
 
   if (failures.length > 0) {
-    fail(
+    const message =
       `Coverage below threshold across ${measured}:\n` +
-        failures
-          .map(
-            ([label, actual, minimum]) =>
-              `   ${label}: ${actual.toFixed(2)}% < ${minimum}%`,
-          )
-          .join("\n"),
-    );
+      failures
+        .map(
+          ([label, actual, minimum]) =>
+            `   ${label}: ${actual.toFixed(2)}% < ${minimum}%`,
+        )
+        .join("\n");
+
+    if (warnBelowThreshold) {
+      console.warn(`\n⚠️ ${message}`);
+      if (process.env.GITHUB_ACTIONS === "true") {
+        const annotation = message
+          .replaceAll("%", "%25")
+          .replaceAll("\r", "%0D")
+          .replaceAll("\n", "%0A");
+        console.log(`::warning title=Coverage threshold::${annotation}`);
+      }
+      return;
+    }
+
+    fail(message);
   }
 
   const summary = checks
